@@ -1,0 +1,10 @@
+name = "tg-mini-browser-proxy"
+main = "src/index.js"
+compatibility_date = "2025-01-01"
+workers_dev = true
+
+# Бесплатный тариф Cloudflare Workers: 100 000 запросов в сутки.
+# Ничего дополнительно настраивать не нужно.
+
+[observability]
+enabled = false

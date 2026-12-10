@@ -108,6 +108,13 @@
   }
   .btn-open svg{width:16px;height:16px;flex:0 0 auto}
   .btn-open:active{filter:brightness(.92)}
+  .btn-alt{
+    height:42px;padding:0 18px;border:1px solid var(--line);border-radius:12px;background:transparent;
+    color:var(--text);font:14px/1 inherit;display:inline-flex;align-items:center;
+    justify-content:center;gap:8px;cursor:pointer;white-space:nowrap;
+  }
+  .btn-alt svg{width:16px;height:16px;flex:0 0 auto}
+  .btn-alt:active{background:var(--card)}
   .btn-copy{border:0;background:transparent;color:var(--hint);font:12.5px inherit;cursor:pointer;padding:6px}
 
   /* ---------- home ---------- */
@@ -422,7 +429,7 @@
 
   /* ================= store ================= */
   const KEY = 'minibrowser.v1';
-  const DEF = { bookmarks: [], history: [], engine: 'ddg', autoExternal: false };
+  const DEF = { bookmarks: [], history: [], engine: 'ddg', autoExternal: false, proxyMode: true };
   let S;
   try { S = Object.assign({}, DEF, JSON.parse(localStorage.getItem(KEY) || '{}')); }
   catch (e) { S = Object.assign({}, DEF); }
@@ -436,6 +443,20 @@
     yandex: { name: 'Яндекс',     q: 'https://yandex.ru/search/?text=' },
     bing:   { name: 'Bing',       q: 'https://www.bing.com/search?q=' }
   };
+
+  /* ================= proxy ================= */
+  // URL Cloudflare Worker после деплоя (worker/wrangler.toml)
+  const PROXY = '';
+  function b64urlJs(s) {
+    try {
+      return btoa(unescape(encodeURIComponent(s)))
+        .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    } catch (e) { return ''; }
+  }
+  function proxyUrl(u) {
+    if (!PROXY || !u) return '';
+    return PROXY.replace(/\/+$/, '') + '/p/' + b64urlJs(u);
+  }
 
   /* ================= blocked hosts ================= */
   const BLOCKED = new Set([
@@ -559,14 +580,20 @@
 
     const blocked = document.createElement('div');
     blocked.className = 'blocked';
+    const hasProxy = !!PROXY;
     blocked.innerHTML = `
       <div class="b-ico">${I.shield}</div>
       <h3>Сайт запрещает встраивание</h3>
       <p><span class="host"></span> отправляет заголовок, который блокирует показ внутри других приложений.</p>
-      <p>Это ограничение самого сайта, а не браузера.</p>
-      <button class="btn-open">${I.ext} Открыть в Telegram</button>
+      ${hasProxy
+        ? '<p>Можно загрузить страницу через прокси — она откроется прямо здесь.</p>'
+        : '<p>Это ограничение самого сайта, а не браузера.</p>'}
+      ${hasProxy ? `<button class="btn-open b-proxy">${I.shield} Открыть через прокси</button>` : ''}
+      <button class="${hasProxy ? 'btn-alt' : 'btn-open'} b-tg">${I.ext} Открыть в Telegram</button>
       <button class="btn-copy">Скопировать ссылку</button>`;
-    blocked.querySelector('.btn-open').addEventListener('click', () => openExternal(t.url));
+    blocked.querySelector('.b-tg').addEventListener('click', () => openExternal(t.url));
+    const bp = blocked.querySelector('.b-proxy');
+    if (bp) bp.addEventListener('click', () => openViaProxy(t));
     blocked.querySelector('.btn-copy').addEventListener('click', () => {
       try { navigator.clipboard.writeText(t.url); toast('Ссылка скопирована'); } catch (e) { toast('Не удалось скопировать'); }
     });
@@ -610,20 +637,26 @@
     if (!/^[a-z][a-z0-9+.-]*:/i.test(url)) url = 'https://' + url;
 
     if (isBlocked(url)) {
-      if (S.autoExternal || opts.externalOk) { openExternal(url); haptic('medium'); return; }
-      t.url = url; t.blocked = true; t.title = prettyTitle(url);
+      const purl = S.proxyMode ? proxyUrl(url) : '';
+      if (!purl && (S.autoExternal || opts.externalOk)) { openExternal(url); haptic('medium'); return; }
+      t.url = url; t.title = prettyTitle(url);
+      t.viaProxy = !!purl; t.blocked = !purl;
       if (opts.push !== false) pushNav(t, url);
-      const rec = ensureView(t);
-      rec.wrap.classList.add('is-blocked');
-      rec.wrap.classList.remove('is-loading');
-      rec.blockedEl.textContent = hostOf(url);
+      if (purl) {
+        loadInFrame(t, purl);
+      } else {
+        const rec = ensureView(t);
+        rec.wrap.classList.add('is-blocked');
+        rec.wrap.classList.remove('is-loading');
+        rec.blockedEl.textContent = hostOf(url);
+      }
       pushHistory(url);
       renderViews(); syncChrome(); syncTabs();
       haptic('light');
       return;
     }
 
-    t.url = url; t.blocked = false; t.title = prettyTitle(url);
+    t.url = url; t.blocked = false; t.viaProxy = false; t.title = prettyTitle(url);
     if (opts.push !== false) pushNav(t, url);
     loadInFrame(t, url);
     pushHistory(url);
@@ -659,9 +692,24 @@
   function reload() {
     const t = activeTab(); if (!t) return;
     if (!t.url) { renderHome(); haptic('light'); return; }
+    if (t.viaProxy) {
+      const p = proxyUrl(t.url);
+      if (p) { loadInFrame(t, p); haptic('light'); return; }
+    }
     if (t.blocked) { go(t, t.url, { push: false }); return; }
     loadInFrame(t, t.url);
     haptic('light');
+  }
+
+  function openViaProxy(t) {
+    const p = proxyUrl(t.url);
+    if (!p) { toast('Прокси не настроен'); return; }
+    t.viaProxy = true; t.blocked = false;
+    const rec = ensureView(t);
+    rec.wrap.classList.remove('is-blocked');
+    loadInFrame(t, p);
+    renderViews(); syncChrome(); syncTabs();
+    haptic('medium');
   }
 
   function syncChrome() {
@@ -897,6 +945,23 @@
         'Вместо экрана-заглушки ссылка уйдёт в браузер Telegram.', S.autoExternal,
         (v) => { S.autoExternal = v; save(); }));
 
+      if (PROXY) {
+        body.appendChild(optRow('Прокси для закрытых сайтов',
+          'Загружать страницу через Cloudflare Worker прямо во вкладке.', S.proxyMode,
+          (v) => { S.proxyMode = v; save(); toast(v ? 'Прокси включён' : 'Прокси выключен'); }));
+
+        const bx = document.createElement('button');
+        bx.className = 'act-btn';
+        bx.textContent = 'Открыть эту страницу через прокси';
+        bx.addEventListener('click', () => {
+          const t = activeTab();
+          if (!t || !t.url) { toast('Сначала откройте страницу'); return; }
+          openViaProxy(t);
+          closeSheet();
+        });
+        body.appendChild(bx);
+      }
+
       const b1 = document.createElement('button');
       b1.className = 'act-btn';
       b1.textContent = 'Открыть текущую страницу в Telegram';
@@ -938,8 +1003,8 @@
       const ab = document.createElement('div');
       ab.className = 'about';
       ab.innerHTML = '<b>Браузер</b> · статическое приложение на GitHub Pages.<br>' +
-        'Сайты без запрета встраивания открываются прямо во вкладке. Остальные — в браузере Telegram. ' +
-        'Данные (закладки, история) хранятся только на этом устройстве.';
+        'Сайты без запрета встраивания открываются прямо во вкладке, закрытые — через прокси ' +
+        'или в браузере Telegram. Данные (закладки, история) хранятся только на этом устройстве.';
       body.appendChild(ab);
     }
   }
